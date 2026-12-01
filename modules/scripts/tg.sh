@@ -24,6 +24,12 @@ DESCRIPTION:
 COMMANDS:
   (default)             Send mode: sends text, photos, or documents to Telegram.
   read, recv            Read mode: inspects or follows incoming messages.
+  fetch, get FILE_ID    Download an attachment by Telegram file_id (as logged in
+                        ~/.local/share/tg-monitor/inbox.log). Saves to
+                        ~/.local/share/tg-monitor/attachments/ unless -o PATH|DIR
+                        is given; -q prints only the saved path. Does not consume
+                        updates, so it is safe while tg-monitor is running.
+                        Bot API downloads are limited to 20 MB.
 
 SEND OPTIONS:
   -f, --file PATH       Send a file/document as an attachment (e.g. PDF, log, archive).
@@ -209,6 +215,89 @@ EOF
           fi
           return 0
         }
+
+        #===========================================================================
+        # FETCH SUBCOMMAND
+        #   Download an attachment by file_id (as logged by tg-monitor in
+        #   inbox.log). Uses getFile only, so it never touches the getUpdates
+        #   offset and is safe to run while tg-monitor is consuming updates.
+        #===========================================================================
+        if [ "${1:-}" = "fetch" ] || [ "${1:-}" = "get" ]; then
+          shift
+          FILE_ID=""
+          OUT=""
+          FETCH_QUIET=false
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -o|--output)
+                OUT="$2"
+                shift 2
+                ;;
+              -q|--quiet)
+                FETCH_QUIET=true
+                shift
+                ;;
+              -*)
+                echo "Unknown option: $1" >&2
+                echo "Run 'tg --help' for usage." >&2
+                exit 1
+                ;;
+              *)
+                if [ -n "$FILE_ID" ]; then
+                  echo "Error: tg fetch takes exactly one FILE_ID." >&2
+                  exit 1
+                fi
+                FILE_ID="$1"
+                shift
+                ;;
+            esac
+          done
+          if [ -z "$FILE_ID" ]; then
+            echo "Usage: tg fetch FILE_ID [-o PATH|DIR]" >&2
+            exit 1
+          fi
+
+          META=$(curl -s --get --data-urlencode "file_id=${FILE_ID}" \
+            "https://api.telegram.org/bot${TOKEN}/getFile") || {
+            echo "Error: getFile request failed." >&2
+            exit 1
+          }
+          if [ "$(echo "$META" | jq -r '.ok // false' 2>/dev/null)" != "true" ]; then
+            echo "Error: getFile failed: $(echo "$META" | jq -r '.description // .' 2>/dev/null || echo "$META")" >&2
+            echo "(Bot API downloads are limited to 20 MB.)" >&2
+            exit 1
+          fi
+          REMOTE_PATH=$(echo "$META" | jq -r '.result.file_path // empty')
+          if [ -z "$REMOTE_PATH" ]; then
+            echo "Error: getFile returned no file_path." >&2
+            exit 1
+          fi
+
+          DEFAULT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tg-monitor/attachments"
+          BASENAME=$(basename "$REMOTE_PATH")
+          if [ -z "$OUT" ]; then
+            DEST="$DEFAULT_DIR/$BASENAME"
+          elif [ -d "$OUT" ] || [[ "$OUT" == */ ]]; then
+            DEST="${OUT%/}/$BASENAME"
+          else
+            DEST="$OUT"
+          fi
+          mkdir -p "$(dirname "$DEST")"
+
+          if ! curl -sfL -o "${DEST}.part" \
+            "https://api.telegram.org/file/bot${TOKEN}/${REMOTE_PATH}"; then
+            rm -f "${DEST}.part"
+            echo "Error: download failed." >&2
+            exit 1
+          fi
+          mv -f "${DEST}.part" "$DEST"
+          if [ "$FETCH_QUIET" = "true" ]; then
+            echo "$DEST"
+          else
+            echo "Saved: $DEST"
+          fi
+          exit 0
+        fi
 
         #===========================================================================
         # READ SUBCOMMAND

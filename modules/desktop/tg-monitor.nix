@@ -3,16 +3,20 @@
 #
 # Long-polls the configured Telegram bot (same credentials/chat as the `tg`
 # helper: ~/.telegram-bot-api-key) and, for every incoming message:
-#   1. replies instantly with "msg received, working", and
-#   2. appends it to the inbox log for the agent to pick up and act on.
+#   1. downloads any media/document attachments to ~/.local/share/tg-monitor/attachments/,
+#   2. replies instantly with "msg received, working", and
+#   3. appends it (including attachment file paths) to the inbox log for the agent.
 #
 # The monitor consumes `tg read -f -r -q --catch-up` (modules/scripts/tg.sh):
 # each stdout line is one Telegram getUpdates payload echoed verbatim, parsed
 # with the same jq precedence the human display used (message //
 # channel_post // edited_message // edited_channel_post, same chat filter
 # resolved from ~/.telegram-bot-api-key defaulting like tg to 27584996,
-# text // caption // media tag). Queued blocks contain the bare message text;
-# inbox dedupe keys on (chat, message, text) so repeated texts still queue.
+# text // caption, plus one "[Attachment: name -> path] (file_id=...)" line per
+# downloaded attachment). Inbox dedupe keys on (chat, message, text +
+# file_unique_ids), independent of download success, so repeated texts still
+# queue and redelivered updates are not re-downloaded. Failed downloads can be
+# retried with `tg fetch <file_id>`.
 # Lines that fail to parse yet never could start a JSON object (banners,
 # stray noise) are logged and dropped; tg.sh stderr (failures/backoff) is
 # relayed to the journal without polluting the JSON stream.
@@ -27,6 +31,7 @@
 
 let
   monitorScript = pkgs.writeText "tg-monitor.py" ''
+    import codecs
     import hashlib
     import json
     import os
@@ -34,10 +39,13 @@ let
     import subprocess
     import sys
     import time
+    import urllib.parse
+    import urllib.request
 
     HOME = os.path.expanduser("~")
     INBOX = os.environ.get("TG_INBOX", os.path.join(HOME, ".local", "share", "tg-monitor", "inbox.log"))
     SEEN = os.environ.get("TG_SEEN", os.path.join(HOME, ".local", "share", "tg-monitor", "seen.txt"))
+    ATTACH_DIR = os.environ.get("TG_ATTACHMENTS", os.path.join(os.path.dirname(INBOX), "attachments"))
     KEY_FILE = os.path.join(HOME, ".telegram-bot-api-key")
     ACK = "msg received, working"
     IDLE_FLUSH_S = 5.0
@@ -48,17 +56,37 @@ let
         print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
 
 
+    def read_key_file():
+        try:
+            with open(KEY_FILE) as f:
+                return [l.strip() for l in f if l.strip()]
+        except OSError:
+            return []
+
+
+    def resolve_bot_token():
+        # Mirrors the credential parsing in modules/scripts/tg.sh.
+        env = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip().strip("\"'").strip()
+        if env:
+            return "".join(env.split())
+        lines = read_key_file()
+        for line in lines:
+            if line.startswith("BOT_TOKEN=") or line.startswith("TELEGRAM_BOT_TOKEN="):
+                val = line.split("=", 1)[1].strip().strip("\"'").strip()
+                return "".join(val.split())
+        if lines:
+            val = lines[0].strip().strip("\"'").strip()
+            return "".join(val.split())
+        return ""
+
+
     def resolve_chat_id():
         # Mirrors the credential parsing in modules/scripts/tg.sh so the monitor
         # filters updates against the same chat the `tg` helper targets.
         env = os.environ.get("TELEGRAM_CHAT_ID", "").strip().strip("\"'").strip()
         if env:
             return env
-        try:
-            with open(KEY_FILE) as f:
-                lines = [l.strip() for l in f if l.strip()]
-        except OSError:
-            lines = []
+        lines = read_key_file()
         for line in lines:
             if line.startswith("CHAT_ID=") or line.startswith("TELEGRAM_CHAT_ID="):
                 return line.split("=", 1)[1].strip().strip("\"'").strip()
@@ -70,6 +98,7 @@ let
         return "27584996"
 
 
+    BOT_TOKEN = resolve_bot_token()
     CHAT_ID = resolve_chat_id()
 
 
@@ -123,17 +152,118 @@ let
         return seen
 
 
-    def extract_text(msg):
-        # Same precedence the `tg` display uses (jq's text // caption // media tag).
+    MEDIA_SPECS = (
+        ("document", "document"),
+        ("photo", "photo"),
+        ("audio", "audio"),
+        ("video", "video"),
+        ("animation", "animation"),
+        ("voice", "voice.ogg"),
+        ("video_note", "video_note.mp4"),
+        ("sticker", "sticker.webp"),
+    )
+
+
+    def safe_filename(name, fallback):
+        base = os.path.basename((name or "").replace("\x00", "")).strip()
+        if not base or base in (".", ".."):
+            return fallback
+        return base
+
+
+    def download_attachment(file_id, preferred_name, fallback_name, message_id):
+        if not BOT_TOKEN:
+            return None, "missing bot token"
+        prefix = str(message_id) if message_id is not None else str(int(time.time()))
+        try:
+            os.makedirs(ATTACH_DIR, exist_ok=True)
+            url = "https://api.telegram.org/bot%s/getFile?%s" % (
+                BOT_TOKEN,
+                urllib.parse.urlencode({"file_id": file_id}),
+            )
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                meta = json.loads(resp.read().decode("utf-8"))
+            if not meta.get("ok") or not isinstance(meta.get("result"), dict):
+                return None, meta.get("description") or "getFile failed"
+            file_path = meta["result"].get("file_path")
+            if not file_path:
+                return None, "getFile returned no file_path"
+            chosen = preferred_name or os.path.basename(file_path) or fallback_name
+            fname = safe_filename(chosen, fallback_name)
+            dest = os.path.join(ATTACH_DIR, "%s-%s" % (prefix, fname))
+            if os.path.exists(dest):
+                return dest, None
+            dl_url = "https://api.telegram.org/file/bot%s/%s" % (
+                BOT_TOKEN,
+                urllib.parse.quote(file_path, safe="/"),
+            )
+            tmp_dest = dest + ".part"
+            with urllib.request.urlopen(dl_url, timeout=60) as resp, open(tmp_dest, "wb") as out:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+            os.replace(tmp_dest, dest)
+            log("downloaded attachment: %s" % dest)
+            return dest, None
+        except Exception as e:
+            log("attachment download failed (%s): %s" % (file_id, e))
+            return None, str(e)
+
+
+    def attachment_items(msg):
+        # Yields (file_id, file_unique_id, preferred_name, fallback_name) for
+        # every downloadable attachment on the message.
+        for field, fallback_name in MEDIA_SPECS:
+            val = msg.get(field)
+            if val is None:
+                continue
+            if field == "photo" and isinstance(val, list):
+                # Telegram sends several sizes; the last is the largest.
+                item = val[-1] if val and isinstance(val[-1], dict) else None
+            elif isinstance(val, dict):
+                item = val
+            else:
+                item = None
+            if not item or not item.get("file_id"):
+                continue
+            preferred_name = item.get("file_name") or item.get("title")
+            yield (item["file_id"], item.get("file_unique_id") or item["file_id"],
+                   preferred_name, fallback_name)
+
+
+    def extract_attachments(msg):
+        message_id = msg.get("message_id")
+        lines = []
+        for file_id, _uid, preferred_name, fallback_name in attachment_items(msg):
+            label = preferred_name or fallback_name
+            dest, err = download_attachment(file_id, preferred_name, fallback_name, message_id)
+            # Always log the file_id so an agent can retry with `tg fetch`.
+            if dest:
+                lines.append("[Attachment: %s -> %s] (file_id=%s)" % (label, dest, file_id))
+            else:
+                lines.append("[Attachment: %s FAILED: %s] (file_id=%s; retry: tg fetch %s)" %
+                             (label, err, file_id, file_id))
+        return lines
+
+
+    def body_text(msg):
         for key in ("text", "caption"):
             v = msg.get(key)
             if v is not None:
                 return v if isinstance(v, str) else str(v)
-        if msg.get("photo") is not None:
-            return "[Photo]"
-        doc = msg.get("document")
-        if doc is not None:
-            return "[Document: %s]" % (doc.get("file_name") or "file")
+        return ""
+
+
+    def extract_text(msg):
+        parts = []
+        body = body_text(msg)
+        if body:
+            parts.append(body)
+        parts.extend(extract_attachments(msg))
+        if parts:
+            return "\n".join(parts)
         return "[Media]"
 
 
@@ -149,16 +279,29 @@ let
             chat = msg.get("chat") or {}
             if str(chat.get("id")) != CHAT_ID:
                 return seen  # update from another chat
-        text = extract_text(msg)
+        # Dedupe identity is computed from stable message data (body text plus
+        # Telegram's file_unique_ids), never from the download outcome, so a
+        # redelivered update is recognised before anything is re-downloaded.
+        # Text-only messages keep the historical "chat:message:text" key so
+        # existing seen.txt entries stay valid.
+        identity = body_text(msg)
+        uids = [uid for _fid, uid, _p, _f in attachment_items(msg)]
+        if uids:
+            identity = "%s|files:%s" % (identity, ",".join(uids))
+        elif not identity:
+            identity = "[Media]"
         chat_id = str((msg.get("chat") or {}).get("id") or "")
         message_id = msg.get("message_id")
         update_id = update.get("update_id")
         if message_id is not None:
-            dedupe_key = "%s:%s:%s" % (chat_id, message_id, text)
+            dedupe_key = "%s:%s:%s" % (chat_id, message_id, identity)
         elif update_id is not None:
-            dedupe_key = "%s:%s" % (update_id, text)
+            dedupe_key = "%s:%s" % (update_id, identity)
         else:
-            dedupe_key = text
+            dedupe_key = identity
+        if hashlib.sha256(dedupe_key.encode()).hexdigest() in seen:
+            return seen
+        text = extract_text(msg)
         frm = msg.get("from") or {}
         source = frm.get("first_name") or frm.get("username") or (msg.get("chat") or {}).get("title")
         return handle_block(text, seen, dedupe_key, source)
@@ -215,22 +358,50 @@ let
 
     def drain_stderr(p):
         # tg.sh logs failures/backoff to stderr; relay to our log without
-        # polluting the stdout JSON stream. Only called when select reports
-        # the fd readable (plus a bounded drain on idle/exit), and tg.sh only
-        # ever writes complete lines, so readline cannot block here.
+        # polluting the stdout JSON stream. Uses unbuffered os.read so select
+        # and reads never disagree over buffered bytes.
         try:
+            fd = p.stderr.fileno()
+            chunks = []
             while True:
-                r, _, _ = select.select([p.stderr], [], [], 0)
+                r, _, _ = select.select([fd], [], [], 0)
                 if not r:
                     break
-                line = p.stderr.readline()
-                if not line:
+                data = os.read(fd, 65536)
+                if not data:
                     break
-                line = line.strip()
-                if line:
-                    log("tg read stderr: %s" % line[:500])
+                chunks.append(data)
+            if chunks:
+                text = b"".join(chunks).decode("utf-8", errors="replace")
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line:
+                        log("tg read stderr: %s" % line[:500])
         except Exception as e:
             log("stderr drain error: %s" % e)
+
+
+    def process_line(line, buf, seen):
+        if not line.strip():
+            # Blank output line: a getUpdates payload never contains
+            # one, so whatever buffered so far ends here.
+            if buf:
+                seen = flush_buf(buf, seen)
+                buf = ""
+            return buf, seen
+        buf += line
+        try:
+            payload = json.loads(buf)
+        except ValueError:
+            if not buf.lstrip().startswith("{"):
+                log("dropping non-JSON output (%d chars): %.100s" %
+                    (len(buf), buf.strip().replace("\n", " ")[:100]))
+                buf = ""
+            elif len(buf) > MAX_BUF:
+                log("dropping oversized partial JSON (%d chars)" % len(buf))
+                buf = ""
+            return buf, seen
+        return "", handle_payload(payload, seen)
 
 
     def main():
@@ -243,64 +414,53 @@ let
             try:
                 # --catch-up drains already-queued updates on (re)start instead
                 # of tg's default skip-to-latest (which would lose all but the
-                # newest update on every reconnect).
+                # newest update on every reconnect). bufsize=0 avoids Python
+                # TextIOWrapper buffering hiding bytes from select().
                 p = subprocess.Popen(["tg", "read", "-f", "-r", "-q", "--catch-up"],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     text=True, bufsize=1)
+                                     bufsize=0)
             except Exception as e:
                 log("failed to start tg read: %s" % e)
                 time.sleep(10)
                 continue
+            out_fd = p.stdout.fileno()
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            pending = ""
             buf = ""
             try:
                 while True:
-                    rlist, _, _ = select.select([p.stdout], [], [], IDLE_FLUSH_S)
+                    rlist, _, _ = select.select([out_fd], [], [], IDLE_FLUSH_S)
                     drain_stderr(p)
-                    if p.poll() is not None:
-                        rest = p.stdout.read()
-                        if rest:
-                            buf += rest
-                        if buf.strip():
-                            seen = flush_buf(buf, seen)
-                        drain_stderr(p)
-                        break
                     if not rlist:
+                        if pending:
+                            buf, seen = process_line(pending, buf, seen)
+                            pending = ""
                         if buf:
                             seen = flush_buf(buf, seen)
                             buf = ""
+                        if p.poll() is not None:
+                            break
                         idle_cycles += 1
                         if idle_cycles >= 12:
                             log("heartbeat: stream alive, no new messages")
                             idle_cycles = 0
                         continue
-                    line = p.stdout.readline()
-                    if not line:
+                    chunk = os.read(out_fd, 65536)
+                    if not chunk:
+                        pending += decoder.decode(b"", final=True)
+                        if pending:
+                            buf, seen = process_line(pending, buf, seen)
+                            pending = ""
                         if buf:
                             seen = flush_buf(buf, seen)
+                            buf = ""
                         drain_stderr(p)
                         break
                     idle_cycles = 0
-                    if not line.strip():
-                        # Blank output line: a getUpdates payload never contains
-                        # one, so whatever buffered so far ends here.
-                        if buf:
-                            seen = flush_buf(buf, seen)
-                            buf = ""
-                        continue
-                    buf += line
-                    try:
-                        payload = json.loads(buf)
-                    except ValueError:
-                        if not buf.lstrip().startswith("{"):
-                            log("dropping non-JSON output (%d chars): %.100s" %
-                                (len(buf), buf.strip().replace("\n", " ")[:100]))
-                            buf = ""
-                        elif len(buf) > MAX_BUF:
-                            log("dropping oversized partial JSON (%d chars)" % len(buf))
-                            buf = ""
-                        continue
-                    buf = ""
-                    seen = handle_payload(payload, seen)
+                    pending += decoder.decode(chunk)
+                    while "\n" in pending:
+                        line, pending = pending.split("\n", 1)
+                        buf, seen = process_line(line + "\n", buf, seen)
             except Exception as e:
                 log("stream error: %s" % e)
             try:
@@ -330,6 +490,13 @@ let
   '';
 in
 {
+  # Global rules telling Antigravity and opencode agents to read the inbox
+  # instead of calling `tg read` (which races the monitor for updates).
+  home-manager.users.brodrigues = {
+    home.file.".gemini/AGENTS.md".source = ./agent-rules.md;
+    home.file.".config/opencode/AGENTS.md".source = ./agent-rules.md;
+  };
+
   systemd.user.services.tg-monitor = {
     description = "Telegram inbox monitor (acks + queues messages for the agent)";
     wantedBy = [ "default.target" ];

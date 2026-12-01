@@ -67,9 +67,14 @@ gc
 - **Desktop only:** llama.cpp model servers (`llamaup`/`down`/`status`, bonsai variants),
   Incus VM helpers (`vm-setup`, `vm-start`, ...) defined next to the services they drive
 - **Desktop only:** Telegram inbox monitor (`modules/desktop/tg-monitor.nix`) — a user
-  service consuming `tg read -f -r -q --catch-up` as raw getUpdates JSON, queueing bare
-  message text to `~/.local/share/tg-monitor/inbox.log` with per-message acks. Same chat
-  filter as the `tg` helper; dedupe keys on (chat, message, text)
+  service consuming `tg read -f -r -q --catch-up` as raw getUpdates JSON, downloading
+  attachments to `~/.local/share/tg-monitor/attachments/` and queueing message text +
+  attachment paths and `file_id`s (retryable with `tg fetch <file_id>`) to
+  `~/.local/share/tg-monitor/inbox.log` with per-message acks. Same chat filter as the
+  `tg` helper; dedupe keys on (chat, message, text + `file_unique_id`s). Also links
+  `modules/desktop/agent-rules.md` to `~/.gemini/AGENTS.md` and
+  `~/.config/opencode/AGENTS.md` so Antigravity and opencode read the inbox instead of
+  calling `tg read`
 - Modern development tools: Emacs, Git, direnv, aider-chat
 - **Shared shell scripts** as real files under `modules/scripts/` (tg, llm, rofi-files,
   rofi-grep, clipboard menus, nixpr-review, ...) instead of inline Nix strings
