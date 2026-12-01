@@ -834,6 +834,19 @@
             "workspace 5 silent, match:class ^(gimp-3.0)$"
             "no_initial_focus 1, match:class ^(gimp-3.0)$"
             "suppress_event activatefocus, match:class ^(gimp-3.0)$"
+
+            # Game Boy emulator windows (make run / make screenshot) go
+            # to the quiet desktop 6 and never steal focus.  The classes
+            # cover the nix-wrapped binaries (SameBoy, mGBA-Qt) as well
+            # as plain sameboy/mgba-sdl.  The automated harness itself
+            # runs headless under xvfb, so it never reaches the
+            # compositor -- these rules only catch visible emulator use.
+            "workspace 6 silent, match:class .*[Ss]ame[Bb]oy.*"
+            "no_initial_focus 1, match:class .*[Ss]ame[Bb]oy.*"
+            "suppress_event activatefocus, match:class .*[Ss]ame[Bb]oy.*"
+            "workspace 6 silent, match:class .*[Mm][Gg][Bb][Aa].*"
+            "no_initial_focus 1, match:class .*[Mm][Gg][Bb][Aa].*"
+            "suppress_event activatefocus, match:class .*[Mm][Gg][Bb][Aa].*"
           ];
         };
       };
