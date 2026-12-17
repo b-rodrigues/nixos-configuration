@@ -7,7 +7,7 @@ case $1 in
     echo "shutdown"
     ;;
   "logout")
-    hyprctl dispatch exit
+    hyprctl dispatch 'hl.dsp.exit()'
     ;;
   "reboot")
     systemctl reboot

@@ -9,7 +9,7 @@
 { pkgs, ... }:
 {
   home-manager.users.brodrigues =
-    { pkgs, ... }:
+    { pkgs, lib, ... }:
     let
       # Solarized Dark palette (modules/home/theme.nix) - single source of
       # truth for the theme colors used below and by the host waybar CSS.
@@ -227,8 +227,8 @@
           listener = [
             {
               timeout = 300;
-              on-timeout = "hyprctl dispatch dpms off";
-              on-resume = "hyprctl dispatch dpms on";
+              on-timeout = "hyprctl dispatch 'hl.dsp.dpms({ action = \"disable\" })'";
+              on-resume = "hyprctl dispatch 'hl.dsp.dpms({ action = \"enable\" })'";
             }
           ];
         };
@@ -696,160 +696,222 @@
       # HYPRLAND WINDOW MANAGER - Base config (waybar and touchpad in platform modules)
       #---------------------------------------------------------------------------
 
-      wayland.windowManager.hyprland = {
-        enable = true;
-        configType = "hyprlang";
-        settings = {
-          "$mod" = "SUPER";
-
-          monitor = ",preferred,auto,auto";
-
-          exec-once = [
-            "awww-daemon & sleep 1 && awww clear ${hex.base02}"
-            "waybar"
-            "nm-applet --indicator"
-            "wl-paste --watch cliphist store"
-            "lxqt-policykit-agent"
-          ];
-
-          input = {
-            kb_layout = "fr";
-            kb_variant = "bepo";
-            kb_options = "caps:escape";
-            follow_mouse = 1;
-            repeat_delay = 300;
-            repeat_rate = 50;
-            touchpad = {
-              natural_scroll = false;
-              disable_while_typing = true;
+      wayland.windowManager.hyprland =
+        let
+          lua = lib.generators.mkLuaInline;
+          mod = "SUPER";
+          mkBind = keys: dsp: { _args = [ keys (lua dsp) ]; };
+          mkBindOpts = keys: dsp: opts: { _args = [ keys (lua dsp) opts ]; };
+          mkSilentWorkspaceRule = name: class: workspace: {
+            inherit name;
+            match = {
+              inherit class;
             };
+            workspace = "${toString workspace} silent";
+            no_initial_focus = true;
+            suppress_event = "activatefocus";
           };
+        in
+        {
+          enable = true;
+          configType = "lua";
 
-          general = {
-            gaps_in = 0;
-            gaps_out = 0;
-            border_size = 1;
-            "col.active_border" = "rgb(${hex.magenta})";
-            "col.inactive_border" = "rgb(${hex.base01})";
-            layout = "master";
-            allow_tearing = false;
-          };
+          settings = {
+            monitor = {
+              output = "";
+              mode = "preferred";
+              position = "auto";
+              scale = "auto";
+            };
 
-          animations = {
-            enabled = true;
-            bezier = "myBezier, 0.05, 0.9, 0.1, 1.05";
+            config = {
+              input = {
+                kb_layout = "fr";
+                kb_variant = "bepo";
+                kb_options = "caps:escape";
+                follow_mouse = 1;
+                repeat_delay = 300;
+                repeat_rate = 50;
+                touchpad = {
+                  natural_scroll = false;
+                  disable_while_typing = true;
+                };
+              };
+
+              general = {
+                gaps_in = 0;
+                gaps_out = 0;
+                border_size = 1;
+                col = {
+                  active_border = "rgb(${hex.magenta})";
+                  inactive_border = "rgb(${hex.base01})";
+                };
+                layout = "master";
+                allow_tearing = false;
+              };
+
+              animations = {
+                enabled = true;
+              };
+
+              misc = {
+                force_default_wallpaper = 0;
+                disable_hyprland_logo = true;
+                vrr = 0;
+              };
+            };
+
+            curve = {
+              _args = [
+                "myBezier"
+                {
+                  type = "bezier";
+                  points = [
+                    [ 0.05 0.9 ]
+                    [ 0.1 1.05 ]
+                  ];
+                }
+              ];
+            };
+
             animation = [
-              "windows, 1, 3, myBezier"
-              "windowsOut, 1, 3, default, popin 80%"
-              "border, 1, 4, default"
-              "borderangle, 1, 3, default"
-              "fade, 1, 3, default"
-              "workspaces, 1, 2, default"
+              {
+                leaf = "windows";
+                enabled = true;
+                speed = 3;
+                bezier = "myBezier";
+              }
+              {
+                leaf = "windowsOut";
+                enabled = true;
+                speed = 3;
+                bezier = "default";
+                style = "popin 80%";
+              }
+              {
+                leaf = "border";
+                enabled = true;
+                speed = 4;
+                bezier = "default";
+              }
+              {
+                leaf = "borderangle";
+                enabled = true;
+                speed = 3;
+                bezier = "default";
+              }
+              {
+                leaf = "fade";
+                enabled = true;
+                speed = 3;
+                bezier = "default";
+              }
+              {
+                leaf = "workspaces";
+                enabled = true;
+                speed = 2;
+                bezier = "default";
+              }
+            ];
+
+            bind = [
+              (mkBind "${mod} + Return" ''hl.dsp.exec_cmd("ghostty")'')
+              (mkBind "${mod} + D" "hl.dsp.window.close()")
+              (mkBind "${mod} + SHIFT + Q" "hl.dsp.exit()")
+              (mkBind "${mod} + F" ''hl.dsp.exec_cmd("krusader")'')
+              (mkBind "${mod} + Y" ''hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'')
+              (mkBind "${mod} + A" ''hl.dsp.window.float({ action = "toggle" })'')
+              (mkBind "${mod} + Space" ''hl.dsp.exec_cmd("rofi -show drun")'')
+              (mkBind "${mod} + L" ''hl.dsp.exec_cmd("rofi -show window")'')
+              (mkBind "${mod} + P" ''hl.dsp.exec_cmd("grimshot-menu")'')
+              (mkBind "${mod} + SHIFT + P" "hl.dsp.window.pseudo()")
+
+              (mkBind "${mod} + V" ''hl.dsp.exec_cmd("clipboard-menu")'')
+              (mkBind "${mod} + SHIFT + V" ''hl.dsp.exec_cmd("clipboard-clear")'')
+
+              (mkBind "${mod} + O" ''hl.dsp.exec_cmd("rofi-files")'')
+              (mkBind "${mod} + G" ''hl.dsp.exec_cmd("rofi-grep")'')
+
+              (mkBind "${mod} + SHIFT + Return" ''hl.dsp.layout("swapwithmaster master")'')
+
+              (mkBind "${mod} + C" ''hl.dsp.focus({ direction = "left" })'')
+              (mkBind "${mod} + S" ''hl.dsp.focus({ direction = "up" })'')
+              (mkBind "${mod} + T" ''hl.dsp.focus({ direction = "down" })'')
+              (mkBind "${mod} + R" ''hl.dsp.focus({ direction = "right" })'')
+
+              (mkBind "${mod} + SHIFT + C" ''hl.dsp.window.move({ direction = "left" })'')
+              (mkBind "${mod} + SHIFT + S" ''hl.dsp.window.move({ direction = "up" })'')
+              (mkBind "${mod} + SHIFT + T" ''hl.dsp.window.move({ direction = "down" })'')
+              (mkBind "${mod} + SHIFT + R" ''hl.dsp.window.move({ direction = "right" })'')
+
+              (mkBind "${mod} + quotedbl" "hl.dsp.focus({ workspace = 1 })")
+              (mkBind "${mod} + guillemotleft" "hl.dsp.focus({ workspace = 2 })")
+              (mkBind "${mod} + guillemotright" "hl.dsp.focus({ workspace = 3 })")
+              (mkBind "${mod} + parenleft" "hl.dsp.focus({ workspace = 4 })")
+              (mkBind "${mod} + parenright" "hl.dsp.focus({ workspace = 5 })")
+              (mkBind "${mod} + at" "hl.dsp.focus({ workspace = 6 })")
+              (mkBind "${mod} + plus" "hl.dsp.focus({ workspace = 7 })")
+
+              (mkBind "${mod} + SHIFT + quotedbl" "hl.dsp.window.move({ workspace = 1 })")
+              (mkBind "${mod} + SHIFT + guillemotleft" "hl.dsp.window.move({ workspace = 2 })")
+              (mkBind "${mod} + SHIFT + guillemotright" "hl.dsp.window.move({ workspace = 3 })")
+              (mkBind "${mod} + SHIFT + parenleft" "hl.dsp.window.move({ workspace = 4 })")
+              (mkBind "${mod} + SHIFT + parenright" "hl.dsp.window.move({ workspace = 5 })")
+              (mkBind "${mod} + SHIFT + at" "hl.dsp.window.move({ workspace = 6 })")
+              (mkBind "${mod} + SHIFT + plus" "hl.dsp.window.move({ workspace = 7 })")
+
+              (mkBind "${mod} + grave" ''hl.dsp.workspace.toggle_special("magic")'')
+              (mkBind "${mod} + SHIFT + grave" ''hl.dsp.window.move({ workspace = "special:magic" })'')
+
+              (mkBind "${mod} + mouse_down" ''hl.dsp.focus({ workspace = "e+1" })'')
+              (mkBind "${mod} + mouse_up" ''hl.dsp.focus({ workspace = "e-1" })'')
+
+              (mkBindOpts "${mod} + mouse:272" "hl.dsp.window.drag()" { mouse = true; })
+              (mkBindOpts "${mod} + mouse:273" "hl.dsp.window.resize()" { mouse = true; })
+
+              (mkBindOpts "XF86AudioRaiseVolume" ''hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+")'' { locked = true; })
+              (mkBindOpts "XF86AudioLowerVolume" ''hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")'' { locked = true; })
+              (mkBindOpts "XF86AudioMute" ''hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")'' { locked = true; })
+              (mkBindOpts "XF86MonBrightnessUp" ''hl.dsp.exec_cmd("brightnessctl set +5%")'' { locked = true; })
+              (mkBindOpts "XF86MonBrightnessDown" ''hl.dsp.exec_cmd("brightnessctl set 5%-")'' { locked = true; })
+            ];
+
+            window_rule = [
+              {
+                name = "suppress-maximize";
+                match = {
+                  class = ".*";
+                };
+                suppress_event = "maximize";
+              }
+
+              (mkSilentWorkspaceRule "brave-workspace-1" "^(brave-browser)$" 1)
+              (mkSilentWorkspaceRule "emacs-workspace-3" "^(emacs)$" 3)
+              (mkSilentWorkspaceRule "gimp-workspace-5" "^(gimp-3.0)$" 5)
+
+              # Game Boy emulator windows (make run / make screenshot) go
+              # to the quiet desktop 6 and never steal focus.  The classes
+              # cover the nix-wrapped binaries (SameBoy, mGBA-Qt) as well
+              # as plain sameboy/mgba-sdl.  The automated harness itself
+              # runs headless under xvfb, so it never reaches the
+              # compositor -- these rules only catch visible emulator use.
+              (mkSilentWorkspaceRule "sameboy-workspace-6" ".*[Ss]ame[Bb]oy.*" 6)
+              (mkSilentWorkspaceRule "mgba-workspace-6" ".*[Mm][Gg][Bb][Aa].*" 6)
             ];
           };
 
-          misc = {
-            force_default_wallpaper = 0;
-            disable_hyprland_logo = true;
-            vrr = 0;
-          };
-
-          bind = [
-            "$mod, Return, exec, ghostty"
-            "$mod, D, killactive"
-            "$mod SHIFT, Q, exit"
-            "$mod, F, exec, krusader"
-            "$mod, Y, fullscreen, 1"
-            "$mod, A, togglefloating"
-            "$mod, Space, exec, rofi -show drun"
-            "$mod, L, exec, rofi -show window"
-            "$mod, P, exec, grimshot-menu"
-            "$mod SHIFT, P, pseudo"
-
-            "$mod, V, exec, clipboard-menu"
-            "$mod SHIFT, V, exec, clipboard-clear"
-
-            "$mod, O, exec, rofi-files"
-            "$mod, G, exec, rofi-grep"
-
-            "$mod SHIFT, Return, layoutmsg, swapwithmaster master"
-
-            "$mod, C, movefocus, l"
-            "$mod, S, movefocus, u"
-            "$mod, T, movefocus, d"
-            "$mod, R, movefocus, r"
-
-            "$mod SHIFT, C, movewindow, l"
-            "$mod SHIFT, S, movewindow, u"
-            "$mod SHIFT, T, movewindow, d"
-            "$mod SHIFT, R, movewindow, r"
-
-            "$mod, quotedbl, workspace, 1"
-            "$mod, guillemotleft, workspace, 2"
-            "$mod, guillemotright, workspace, 3"
-            "$mod, parenleft, workspace, 4"
-            "$mod, parenright, workspace, 5"
-            "$mod, at, workspace, 6"
-            "$mod, plus, workspace, 7"
-
-            "$mod SHIFT, quotedbl, movetoworkspace, 1"
-            "$mod SHIFT, guillemotleft, movetoworkspace, 2"
-            "$mod SHIFT, guillemotright, movetoworkspace, 3"
-            "$mod SHIFT, parenleft, movetoworkspace, 4"
-            "$mod SHIFT, parenright, movetoworkspace, 5"
-            "$mod SHIFT, at, movetoworkspace, 6"
-            "$mod SHIFT, plus, movetoworkspace, 7"
-
-            "$mod, grave, togglespecialworkspace, magic"
-            "$mod SHIFT, grave, movetoworkspace, special:magic"
-
-            "$mod, mouse_down, workspace, e+1"
-            "$mod, mouse_up, workspace, e-1"
-          ];
-
-          bindm = [
-            "$mod, mouse:272, movewindow"
-            "$mod, mouse:273, resizewindow"
-          ];
-
-          bindl = [
-            ", XF86AudioRaiseVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"
-            ", XF86AudioLowerVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
-            ", XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
-            ", XF86MonBrightnessUp, exec, brightnessctl set +5%"
-            ", XF86MonBrightnessDown, exec, brightnessctl set 5%-"
-          ];
-
-          windowrule = [
-            "suppress_event maximize, match:class .*"
-
-            "workspace 1 silent, match:class ^(brave-browser)$"
-            "no_initial_focus 1, match:class ^(brave-browser)$"
-            "suppress_event activatefocus, match:class ^(brave-browser)$"
-
-            "workspace 3 silent, match:class ^(emacs)$"
-            "no_initial_focus 1, match:class ^(emacs)$"
-            "suppress_event activatefocus, match:class ^(emacs)$"
-
-            "workspace 5 silent, match:class ^(gimp-3.0)$"
-            "no_initial_focus 1, match:class ^(gimp-3.0)$"
-            "suppress_event activatefocus, match:class ^(gimp-3.0)$"
-
-            # Game Boy emulator windows (make run / make screenshot) go
-            # to the quiet desktop 6 and never steal focus.  The classes
-            # cover the nix-wrapped binaries (SameBoy, mGBA-Qt) as well
-            # as plain sameboy/mgba-sdl.  The automated harness itself
-            # runs headless under xvfb, so it never reaches the
-            # compositor -- these rules only catch visible emulator use.
-            "workspace 6 silent, match:class .*[Ss]ame[Bb]oy.*"
-            "no_initial_focus 1, match:class .*[Ss]ame[Bb]oy.*"
-            "suppress_event activatefocus, match:class .*[Ss]ame[Bb]oy.*"
-            "workspace 6 silent, match:class .*[Mm][Gg][Bb][Aa].*"
-            "no_initial_focus 1, match:class .*[Mm][Gg][Bb][Aa].*"
-            "suppress_event activatefocus, match:class .*[Mm][Gg][Bb][Aa].*"
-          ];
+          # Registered after Home Manager's own hyprland.start hook (which imports
+          # the session environment into D-Bus/systemd).
+          extraConfig = ''
+            hl.on("hyprland.start", function()
+              hl.exec_cmd("awww-daemon & sleep 1 && awww clear ${hex.base02}")
+              hl.exec_cmd("waybar")
+              hl.exec_cmd("nm-applet --indicator")
+              hl.exec_cmd("wl-paste --watch cliphist store")
+              hl.exec_cmd("lxqt-policykit-agent")
+            end)
+          '';
         };
-      };
 
       #---------------------------------------------------------------------------
       # APPLICATION CONFIGURATIONS
