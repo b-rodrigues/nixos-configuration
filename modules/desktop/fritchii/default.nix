@@ -1,7 +1,7 @@
 # Lichii (Frizti fork) - Nintendo Switch emulator specialized for
 # The Legend of Zelda: Ocarina of Time (Switch 2 "nx2" fork of eden/yuzu).
 #
-# Built from the commit the "Fritchii v5.6" release was built from, since the
+# Built from the commit the "Fritchii v6.5" release was built from, since the
 # fork publishes Windows binaries only. Packaging follows nixpkgs' eden
 # derivation: every CPM dependency comes from nixpkgs (CPMUtil finds system
 # packages), except a few download-only assets which are pre-seeded into
@@ -69,13 +69,13 @@ in
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "lichii-frizti";
-  version = "5.6";
+  version = "6.5";
 
   src = fetchFromGitHub {
     owner = "Frizti";
     repo = "Fritchii";
-    rev = "696a456641ae83c9f8b6564c57ac311c7ef56799";
-    hash = "sha256-1Jnfd1qJDi3JMaRyVHQ8NydCv56CsOw71CulTJl5cQE=";
+    rev = "61fa4fdda878f80337f538ead46ec6289e751a9c";
+    hash = "sha256-+G6Bv96xlS5/qNSkJQRaYHDR8DOXfhefpR2F/PI3EMM=";
   };
 
   strictDeps = true;
@@ -174,11 +174,15 @@ stdenv.mkDerivation (finalAttrs: {
     sha512sum .patch/reshade/0001-from-chars-fallback.patch | cut -d' ' -f1 | tr -d '\n' \
       > "$reshadeDir"/.cpm_patch_key
 
+    # v6.5 uses dynamic_cast in video_core (upstream only builds on MSVC)
+    substituteInPlace src/CMakeLists.txt \
+      --replace-fail '$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>' ""
+
     # SCM-revision metadata (no .git tree in a Nix build)
-    printf '%s\n' '696a456641ae83c9f8b6564c57ac311c7ef56799' > GIT-COMMIT
+    printf '%s\n' '${finalAttrs.src.rev}' > GIT-COMMIT
     printf 'nx2\n' > GIT-REFSPEC
-    printf 'fritchii-v5.6\n' > GIT-TAG
-    printf 'fritchii-v5.6\n' > GIT-RELEASE
+    printf 'fritchii-v%s\n' '${finalAttrs.version}' > GIT-TAG
+    printf 'fritchii-v%s\n' '${finalAttrs.version}' > GIT-RELEASE
   '';
 
   postInstall = ''
