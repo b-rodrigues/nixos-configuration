@@ -4,7 +4,7 @@
   inputs = {
     # Main NixOS release — the ambient pkgs set for both hosts (including
     # Brave, re-added upstream to release-26.05)
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     # Bleeding edge: llama.cpp + fritchii (desktop), antigravity-cli, and
     # avd-fw / asahi-va-driver (macbook overlay bridge, used when the 26.05
@@ -15,7 +15,7 @@
     nixpkgs-opencodev2.url = "github:b-rodrigues/nixpkgs/opencodev2";
 
     # Home Manager
-    home-manager.url = "github:nix-community/home-manager/release-26.05";
+    home-manager.url = "github:nix-community/home-manager/release-26.11";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
 
     # Apple Silicon support (kernel, firmware, etc.) - only used by macbook
