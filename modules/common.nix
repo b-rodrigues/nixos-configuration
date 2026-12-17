@@ -182,6 +182,9 @@
     tailscale.enable = true;
   };
 
+  # Exclude Plasma's Spectacle (pulls in opencv; we use grim/slurp/grimshot-menu)
+  environment.plasma6.excludePackages = [ pkgs.kdePackages.spectacle ];
+
   #=============================================================================
   # TYPOGRAPHY & FONTS - Common
   #=============================================================================
@@ -301,8 +304,7 @@
 
       # Screen recording and video tools
       obs-studio
-      ffmpeg-full
-      shotcut
+      ffmpeg
       mpv
       vlc
       themechanger
